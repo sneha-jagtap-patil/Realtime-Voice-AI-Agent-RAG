@@ -3,14 +3,16 @@ name = "backend"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 dependencies = [
     "fastapi>=0.129.0",
     "google-genai>=1.64.0",
+    "google-generativeai>=0.8.0",
     "langchain-google-genai>=4.2.1",
     "langchain-text-splitters>=1.1.1",
     "loguru>=0.7.3",
     "motor>=3.7.1",
+    "pipecat-ai[deepgram,elevenlabs,groq,silero]>=0.0.104",
     "pydantic-settings>=2.13.1",
     "pymongo>=4.16.0",
     "pypdf>=6.7.2",

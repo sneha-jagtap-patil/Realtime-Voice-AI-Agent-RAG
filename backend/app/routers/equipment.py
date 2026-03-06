@@ -14,6 +14,7 @@ from app.models.equipment import Equipment
 from app.models.document import Document
 from app.services.config import settings
 
+
 router = APIRouter()
 
 @router.post("/", response_model=Equipment, status_code=status.HTTP_201_CREATED)
@@ -77,12 +78,24 @@ async def get_one_equipment(equipment_id: str):
 
 
 
+#@router.post("/{equipment_id}/documents", status_code=status.HTTP_201_CREATED)
+#async def upload_equipment_documents(
+    #equipment_id: str,
+    #files: list[UploadFile] = File(...),
+    #description: Optional[str] = Form(None),
+#):
+
 @router.post("/{equipment_id}/documents", status_code=status.HTTP_201_CREATED)
 async def upload_equipment_documents(
     equipment_id: str,
-    files: List[UploadFile] = File(...),
-    description: Optional[str] = Form(None),
+    files: UploadFile = File(...),
+    description: str = Form(None),
 ):
+    print("API called")
+    print("Equipment ID:", equipment_id)
+    print("File name:", files.filename)
+
+    
     db = get_database()
 
     equipment = await db.equipment.find_one({"_id": ObjectId(equipment_id)})
@@ -98,181 +111,178 @@ async def upload_equipment_documents(
 
     created_docs = []
 
-    for file in files:
+    # Process the single uploaded file directly (not as a loop)
+    file = files
+    try:
+        data = await file.read()
+        size = len(data)
+        original_name = file.filename or "upload.bin"
+        content_type = file.content_type or "application/octet-stream"
+
+        logger.info(f"Processing file: {original_name} ({size} bytes)")
+
+        if not text_extractor.is_supported(content_type, original_name):
+            logger.warning(f"Unsupported file format: {content_type}")
+            return {"documents": [], "count": 0}
+
+        temp_file_path = None
+
         try:
-            data = await file.read()
-            size = len(data)
-            original_name = file.filename or "upload.bin"
-            content_type = file.content_type or "application/octet-stream"
-
-            logger.info(f"Processing file: {original_name} ({size} bytes)")
-
-            if not text_extractor.is_supported(content_type, original_name):
-                logger.warning(f"Unsupported file format: {content_type}")
-                continue
-
-            temp_file_path = None
+            _, ext = os.path.splitext(original_name)
+            with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+                tmp.write(data)
+                temp_file_path = tmp.name
 
             try:
-                _, ext = os.path.splitext(original_name)
-                with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
-                    tmp.write(data)
-                    temp_file_path = tmp.name 
+                extracted_text = text_extractor.extract_text(temp_file_path, content_type)
+            except ValueError as e:
+                logger.warning(f"Unsupported file format: {original_name} - {str(e)}")
+                return {"documents": [], "count": 0}
+            except FileNotFoundError as e:
+                logger.error(f"File not found: {original_name} - {str(e)}")
+                return {"documents": [], "count": 0}
+            except Exception as e:
+                logger.error(f"Text extraction failed: {original_name} - {str(e)}")
+                return {"documents": [], "count": 0}
 
+            logger.info(
+                "Text extracted from document",
+                file_name=original_name,
+                text_length=len(extracted_text or ""),
+            )
+
+            if not extracted_text or not extracted_text.strip():
+                logger.warning(f"EMPTY_DOCUMENT: No text content extracted from {original_name}")
+                return {"documents": [], "count": 0}
+
+            chunks = embedding_service.split_text(extracted_text)
+            logger.info(
+                "Document text split into chunks",
+                file_name=original_name,
+                chunk_count=len(chunks),
+            )
+
+            if not chunks:
+                raise ValueError("NO_CHUNKS: Text splitting resulted in no chunks")
+
+            storage_key = f"{tenant_id}/equipment/{equipment_id}/{uuid.uuid4().hex}-{original_name}"
+            now = datetime.utcnow()
+
+            doc_dict = {
+                "equipment_id": ObjectId(equipment_id),
+                "tenant_id": tenant_id,
+                "file_name": original_name,
+                "content_type": content_type,
+                "size": size,
+                "storage_key": storage_key,
+                "uploaded_by": settings.USER_ID,
+                "description": description,
+                "document_type": "knowledge",
+                "embedding_status": "processing",
+                "created_at": now,
+                "updated_at": now,
+            }
+
+            doc_result = await db.documents_metadata.insert_one(doc_dict)
+            document_id = doc_result.inserted_id
+            logger.info("Document inserted with processing status", document_id=str(document_id))
+
+            chunk_documents = []
+
+            for index, chunk_text in enumerate(chunks):
                 try:
-                    extracted_text = text_extractor.extract_text(temp_file_path, content_type)
-                except ValueError as e:
-                    # Unsupported format
-                    logger.warning(f"Unsupported file format: {original_name} - {str(e)}")
-                    continue
-                except FileNotFoundError as e:
-                    logger.error(f"File not found: {original_name} - {str(e)}")
-                    continue
-                except Exception as e:
-                    logger.error(f"Text extraction failed: {original_name} - {str(e)}")
-                    continue                      
+                    print(f"Embedding generating chunk {index}...")
+                    embedding_vector = embedding_service.embed_text(chunk_text)
+                    print(f"Embedding done for chunk {index}")
+                    chunk_doc = {
+                        "document_id": document_id,
+                        "equipment_id": ObjectId(equipment_id),
+                        "tenant_id": tenant_id,
+                        "file_name": original_name,
+                        "chunk_id": str(uuid.uuid4()),
+                        "chunk_index": index,
+                        "text": chunk_text,
+                        "embedding": embedding_vector,
+                        "is_disabled": False,
+                    }
 
-                logger.info(
-                    "Text extracted from document",
-                    file_name=original_name,
-                    text_length=len(extracted_text or ""),
-                )
+                    chunk_documents.append(chunk_doc)
 
-                if not extracted_text or not extracted_text.strip():
-                    logger.warning(f"EMPTY_DOCUMENT: No text content extracted from {original_name}")
-                    continue
-
-                chunks = embedding_service.split_text(extracted_text)
-                logger.info(
-                    "Document text split into chunks",
-                    file_name=original_name,
-                    chunk_count=len(chunks),
-                )
-
-                if not chunks:
-                    raise ValueError("NO_CHUNKS: Text splitting resulted in no chunks")
-                
-
-                storage_key = f"{tenant_id}/equipment/{equipment_id}/{uuid.uuid4().hex}-{original_name}"
-                now = datetime.utcnow()
-
-                doc_dict = {
-                    "equipment_id": ObjectId(equipment_id),
-                    "tenant_id": tenant_id,
-                    "file_name": original_name,
-                    "content_type": content_type,
-                    "size": size,
-                    "storage_key": storage_key,
-                    "uploaded_by": settings.USER_ID,
-                    "description": description,
-                    "document_type": "knowledge",
-                    "embedding_status": "processing",
-                    "created_at": now,
-                    "updated_at": now,
-                }
-
-                doc_result = await db.documents_metadata.insert_one(doc_dict)
-                document_id = doc_result.inserted_id
-                logger.info("Document inserted with processing status", document_id=str(document_id))
-
-                chunk_documents = []
-
-                for index, chunk_text in enumerate(chunks):
-
-                    try:
-                        embedding_vector = embedding_service.embed_text(chunk_text)
-
-                        chunk_doc = {
-                            "document_id": document_id,
-                            "equipment_id": ObjectId(equipment_id),
-                            "tenant_id": tenant_id,
-                            "file_name": original_name,
-                            "chunk_id": str(uuid.uuid4()),
-                            "chunk_index": index,
-                            "text": chunk_text,
-                            "embedding": embedding_vector,
-                            "is_disabled": False,
-                        }
-
-                        chunk_documents.append(chunk_doc)
-
-                        if (index + 1) % 10 == 0 or index == len(chunks) - 1:
-                            logger.debug(
-                                "Chunk embedding progress",
-                                document_id=str(document_id),
-                                chunks_embedded=index + 1,
-                                total_chunks=len(chunks),
-                            )
-
-                    except Exception as e:
-                        # If embedding fails for a specific chunk, log but continue
-                        logger.warning(
-                            "Failed to embed chunk",
+                    if (index + 1) % 10 == 0 or index == len(chunks) - 1:
+                        logger.debug(
+                            "Chunk embedding progress",
                             document_id=str(document_id),
-                            chunk_index=index,
-                            error=str(e),
+                            chunks_embedded=index + 1,
+                            total_chunks=len(chunks),
                         )
-                        continue
 
-                if not chunk_documents:
-                    # Update document status to failed
-                    await db.documents_metadata.update_one(
-                        {"_id": document_id},
-                        {
-                            "$set": {
-                                "embedding_status": "failed",
-                                "updated_at": datetime.utcnow()
-                            }
-                        }
+                except Exception as e:
+                    import traceback
+                    print(f"❌ EMBED ERROR on chunk {index}: {e}")
+                    traceback.print_exc()
+                    logger.warning(
+                        "Failed to embed chunk",
+                        document_id=str(document_id),
+                        chunk_index=index,
+                        error=str(e),
                     )
-                    raise Exception("EMBEDDING_FAILED: Failed to generate embeddings for all chunks")
-                
-                await db[settings.DOCUMENT_CHUNKS_COLLECTION].insert_many(chunk_documents)
-                logger.info(
-                    "Chunks inserted into database",
-                    document_id=str(document_id),
-                    chunks_inserted=len(chunk_documents),
-                )
+                    continue
 
+            if not chunk_documents:
                 await db.documents_metadata.update_one(
                     {"_id": document_id},
                     {
                         "$set": {
-                            "embedding_status": "completed",
+                            "embedding_status": "failed",
                             "updated_at": datetime.utcnow()
                         }
                     }
                 )
+                raise Exception("EMBEDDING_FAILED: Failed to generate embeddings for all chunks")
 
-                logger.info(
-                    "Document embedding completed",
-                    document_id=str(document_id),
-                    chunks_created=len(chunk_documents),
-                    total_chunks=len(chunks),
-                )
+            await db[settings.DOCUMENT_CHUNKS_COLLECTION].insert_many(chunk_documents)
+            logger.info(
+                "Chunks inserted into database",
+                document_id=str(document_id),
+                chunks_inserted=len(chunk_documents),
+            )
 
-                doc_dict["_id"] = str(document_id)
-                doc_dict["equipment_id"] = str(doc_dict["equipment_id"])
-                # Convert datetime to ISO format string
-                if isinstance(doc_dict.get("created_at"), datetime):
-                    doc_dict["created_at"] = doc_dict["created_at"].isoformat()
-                if isinstance(doc_dict.get("updated_at"), datetime):
-                    doc_dict["updated_at"] = doc_dict["updated_at"].isoformat()
-                created_docs.append(doc_dict)
+            await db.documents_metadata.update_one(
+                {"_id": document_id},
+                {
+                    "$set": {
+                        "embedding_status": "completed",
+                        "updated_at": datetime.utcnow()
+                    }
+                }
+            )
 
-                logger.success(f"Successfully processed {original_name}")
+            logger.info(
+                "Document embedding completed",
+                document_id=str(document_id),
+                chunks_created=len(chunk_documents),
+                total_chunks=len(chunks),
+            )
 
-            finally:
-                # Clean up temp file
-                if temp_file_path and os.path.exists(temp_file_path):
-                    try:
-                        os.remove(temp_file_path)
-                    except Exception as e:
-                        logger.warning(f"Failed to delete temp file: {e}")
+            doc_dict["_id"] = str(document_id)
+            doc_dict["equipment_id"] = str(doc_dict["equipment_id"])
+            if isinstance(doc_dict.get("created_at"), datetime):
+                doc_dict["created_at"] = doc_dict["created_at"].isoformat()
+            if isinstance(doc_dict.get("updated_at"), datetime):
+                doc_dict["updated_at"] = doc_dict["updated_at"].isoformat()
+            created_docs.append(doc_dict)
 
-        except Exception as e:
-            logger.error(f"Error processing file {file.filename}: {e}", exc_info=True)
-            continue
+            logger.success(f"Successfully processed {original_name}")
+
+        finally:
+            if temp_file_path and os.path.exists(temp_file_path):
+                try:
+                    os.remove(temp_file_path)
+                except Exception as e:
+                    logger.warning(f"Failed to delete temp file: {e}")
+
+    except Exception as e:
+        logger.error(f"Error processing file {file.filename}: {e}", exc_info=True)
 
     return {"documents": created_docs, "count": len(created_docs)}
 

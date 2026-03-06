@@ -5,8 +5,8 @@ class Settings(BaseSettings):
     # MongoDB Settings
     MONGO_URL: str
     DB_NAME: str = "live_db"
-    LIVE_DB: str | None = None
-    GEMINI_API_KEY: str | None = None
+    LIVE_DB: bool
+    GEMINI_API_KEY: str
 
     DEEPGRAM_API_KEY: str
     GROQ_API_KEY: str
@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
 
     GOOGLE_API_KEY: str
-    EMBEDDING_MODEL: str = "models/text-embedding-004"
+    EMBEDDING_MODEL: str = "models/gemini-embedding-001"
     CHUNK_SIZE: int = 1000
     CHUNK_OVERLAP: int = 250
     VECTOR_INDEX_NAME: str = "vector_index"
@@ -29,7 +29,6 @@ class Settings(BaseSettings):
     
     class Config:
         env_file = ".env"
-        extra = "allow"
         case_sensitive = True
 
 

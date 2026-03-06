@@ -46,8 +46,10 @@ from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
 from deepgram import LiveOptions
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from app.services.rag import RAGService
-from app.config import settings
+from app.services.config import settings
 from datetime import datetime
+
+
 
 class TextCaptureProcessor(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection):

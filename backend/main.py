@@ -8,7 +8,7 @@ import os
 
 
 from app.services.database import connect_to_mongo, close_mongo_connection
-from app.routers import equipment
+from app.routers import equipment, stream
 
 logger.remove()  # Remove default logger
 logger.add(sys.stdout,colorize=True, format="<green>{time:YYYY-MM-DD HH:mm:ss}"
@@ -33,7 +33,25 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Origins for development and production
+origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "*",  # Temporary allow all for debugging
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 app.include_router(equipment.router, prefix="/api/v1/equipment", tags=["equipment"])
+app.include_router(stream.router, prefix="/api/v1/stream", tags=["stream"])
 
 @app.get("/")
 def read_root():

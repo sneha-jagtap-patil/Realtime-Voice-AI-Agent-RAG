@@ -107,3 +107,4 @@ class TextExtractionService:
         """Get file extension without the dot"""
         return os.path.splitext(file_path)[1].lstrip('.').lower()
     
+

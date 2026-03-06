@@ -13,8 +13,6 @@ class Document(BaseModel):
     storage_key: str
     uploaded_by: str
     description: Optional[str] = None
-
-    Document_type:str = "knowledge_base"  # knowledge_base, user_upload, etc.
     embedding_status: str = "pending"  # pending, processing, completed, failed
     embedding_error: Optional[dict] = None
     created_at: Optional[datetime] = None
