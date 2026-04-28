@@ -1,5 +1,5 @@
 from typing import List
-from google import genai
+import google.genai as genai
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from app.services.config import settings
 

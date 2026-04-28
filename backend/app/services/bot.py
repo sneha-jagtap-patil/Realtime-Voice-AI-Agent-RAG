@@ -44,6 +44,7 @@ from pipecat.transports.websocket.fastapi import (
 
 from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
 from deepgram import LiveOptions
+from deepgram import DeepgramClient
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from app.services.rag import RAGService
 from app.services.config import settings

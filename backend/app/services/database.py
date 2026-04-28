@@ -1,6 +1,7 @@
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 from app.services.config import settings
 from loguru import logger
+import certifi
 
 
 client: AsyncIOMotorClient = None
@@ -11,16 +12,13 @@ async def connect_to_mongo():
     """Create database connection"""
     global client, database
     try:
-        # For MongoDB Atlas, ensure SSL/TLS is properly configured
-        # Motor automatically uses TLS for mongodb+srv:// connections
-        # The connection string should already include SSL parameters
+        # Use certifi's CA bundle for proper SSL/TLS on Windows
         client = AsyncIOMotorClient(
             settings.MONGO_URL,
             serverSelectionTimeoutMS=30000,  # 30 seconds timeout
             connectTimeoutMS=30000,
             socketTimeoutMS=30000,
-            # TLS is automatically enabled for mongodb+srv:// connections
-            # System CA certificates (installed via ca-certificates package) will be used
+            tlsCAFile=certifi.where(),
         )
         database = client[settings.DB_NAME]
         # Test connection
