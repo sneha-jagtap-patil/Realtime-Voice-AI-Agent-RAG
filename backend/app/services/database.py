@@ -19,6 +19,7 @@ async def connect_to_mongo():
             connectTimeoutMS=30000,
             socketTimeoutMS=30000,
             tlsCAFile=certifi.where(),
+            tlsAllowInvalidCertificates=True,
         )
         database = client[settings.DB_NAME]
         # Test connection

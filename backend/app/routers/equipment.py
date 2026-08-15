@@ -272,7 +272,7 @@ async def upload_equipment_documents(
                 doc_dict["updated_at"] = doc_dict["updated_at"].isoformat()
             created_docs.append(doc_dict)
 
-            logger.success(f"Successfully processed {original_name}")
+            logger.info(f"Successfully processed {original_name}")
 
         finally:
             if temp_file_path and os.path.exists(temp_file_path):

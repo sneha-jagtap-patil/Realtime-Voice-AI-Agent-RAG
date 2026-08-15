@@ -33,7 +33,7 @@ from pipecat.processors.aggregators.llm_response_universal import LLMContextAggr
 from pipecat.processors.frameworks.rtvi import RTVIConfig, RTVIObserver, RTVIProcessor
 from pipecat.runner.types import RunnerArguments, WebSocketRunnerArguments
 from pipecat.serializers.protobuf import ProtobufFrameSerializer
-from pipecat.services.deepgram.stt import DeepgramSTTService
+from pipecat.services.deepgram.stt import DeepgramSTTService, LiveOptions
 from pipecat.services.groq.llm import GroqLLMService
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from pipecat.transports.base_transport import BaseTransport
@@ -43,30 +43,11 @@ from pipecat.transports.websocket.fastapi import (
 )
 
 from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
-from deepgram import LiveOptions
-from deepgram import DeepgramClient
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from app.services.rag import RAGService
 from app.services.config import settings
 from datetime import datetime
 
-
-
-class TextCaptureProcessor(FrameProcessor):
-    async def process_frame(self, frame: Frame, direction: FrameDirection):
-        await super().process_frame(frame, direction)
-        if isinstance(frame, LLMMessagesAppendFrame):
-            for message in frame.messages:
-                if message.get("role") == "user":
-                    await self.push_frame(
-                        TranscriptionFrame(
-                            text=message.get('content'),
-                            user_id="agent",
-                            timestamp=datetime.now().isoformat(),
-                            language=Language.EN_IN
-                        )
-                    )
-        await self.push_frame(frame, direction)
 
 
 logger.info("✅ All components loaded successfully!")
@@ -83,10 +64,13 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     user_id: str = body.get("user_id", settings.USER_ID)
 
     live_options = LiveOptions(
-        diarize=True
+        model="nova-2",
+        language=Language.EN,
+        smart_format=True,
+        interim_results=True,
     )
     stt = DeepgramSTTService(
-        api_key=os.getenv("DEEPGRAM_API_KEY"),
+        api_key=os.getenv("DEEPGRAM_API_KEY") or settings.DEEPGRAM_API_KEY,
         live_options=live_options,
     )
 
@@ -146,7 +130,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     )
 
     llm = GroqLLMService(
-        api_key=os.getenv("GROQ_API_KEY"),
+        api_key=os.getenv("GROQ_API_KEY") or settings.GROQ_API_KEY,
         model=settings.GROQ_MODEL,
         base_url=settings.GROQ_BASE_URL,
     )
@@ -192,18 +176,17 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     context_aggregator = LLMContextAggregatorPair(context)
 
     tts = ElevenLabsTTSService(
-        api_key=os.getenv("ELEVENLABS_API_KEY", ""),
-        voice_id=os.getenv("ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB"),
+        api_key=os.getenv("ELEVENLABS_API_KEY") or settings.ELEVENLABS_API_KEY,
+        voice_id=os.getenv("ELEVENLABS_VOICE_ID") or settings.ELEVENLABS_VOICE_ID or "pNInz6obpgDQGcFmaJgB",
     )
 
     pipeline = Pipeline([
         transport.input(),
-        rtvi,  # RTVI processor
-        TextCaptureProcessor(),
+        rtvi,  # RTVI processor handles client-ready and client frames
         stt,
         context_aggregator.user(),  # User responses
         llm,  # LLM
-        tts, # TTS
+        tts,  # TTS
         transport.output(),  # Transport bot output
         context_aggregator.assistant(),  # Assistant spoken responses
     ])

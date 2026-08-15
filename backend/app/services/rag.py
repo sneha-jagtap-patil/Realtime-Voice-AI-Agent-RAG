@@ -44,23 +44,27 @@ class RAGService:
                 logger.error(f"Failed to generate query embedding: {e}")
                 raise
 
-            filters = {}
+            # --- Vector search filters ---
+            # IMPORTANT: Only fields declared as "filter" type in the Atlas
+            # vector index definition can go inside $vectorSearch "filter".
+            # Fields NOT in the index (e.g. is_disabled) must be applied as a
+            # separate $match stage AFTER the vector search.
 
-            filters["is_disabled"] = {"$ne": True}
+            vector_filters = {}
 
             if equipment_id:
                 try:
-                    filters["equipment_id"] = ObjectId(equipment_id)
+                    vector_filters["equipment_id"] = ObjectId(equipment_id)
                     logger.debug(f"Added equipment_id filter: {equipment_id}")
                 except Exception as e:
                     logger.warning(f"Invalid equipment_id '{equipment_id}'; skipping filter. Error: {e}")
 
             if tenant_id:
-                filters["tenant_id"] = tenant_id
+                vector_filters["tenant_id"] = tenant_id
                 logger.debug(f"Added tenant_id filter: {tenant_id}")
 
             if extra_filters:
-                filters.update(extra_filters)
+                vector_filters.update(extra_filters)
                 logger.debug(f"Added extra filters: {extra_filters}")
 
             vector_query = {
@@ -68,16 +72,26 @@ class RAGService:
                     "index": self.index_name,
                     "path": "embedding",
                     "queryVector": query_embedding,
-                    "numCandidates": k * 5,
-                    "limit": k,
+                    "numCandidates": k * 10,
+                    "limit": k * 2,  # fetch extra so $match doesn't reduce below k
                 }
             }
 
-            if filters:
-                vector_query["$vectorSearch"]["filter"] = filters
+            if vector_filters:
+                vector_query["$vectorSearch"]["filter"] = vector_filters
 
             pipeline = [
                 vector_query,
+                # Apply is_disabled as a $match AFTER vector search
+                # (it cannot go inside $vectorSearch unless mapped in the Atlas index)
+                {
+                    "$match": {
+                        "is_disabled": {"$ne": True}
+                    }
+                },
+                {
+                    "$limit": k
+                },
                 {
                     "$project": {
                         "_id": 1,
@@ -123,7 +137,7 @@ class RAGService:
                         file_name=res.get("file_name", ""),
                     ))
 
-                    logger.success(f"Successfully processed {len(chunk_data)} chunks")
+                logger.info(f"Successfully processed {len(chunk_data)} chunks")
 
             except Exception as e:
                 logger.error(f"Failed to process search results: {e}")
