@@ -7,7 +7,8 @@ import {
   PipecatClientAudio,
 } from "@pipecat-ai/client-react";
 import { RTVIEvent, TransportStateEnum } from "@pipecat-ai/client-js";
-import { Play, StopCircle, Mic, MicOff, Send, Bot, ChevronDown } from "lucide-react";
+import { Play, StopCircle, Mic, MicOff, Send, Bot, Upload, CheckCircle2, XCircle, Loader2 } from "lucide-react";
+import { useRef as useInputRef } from "react";
 import { ChatMessage } from "@/types/ChatMessage";
 import { ChunkMetadata } from "@/types/Chunk";
 import { getId } from "@/utils/chat";
@@ -36,6 +37,49 @@ export default function RealTimeChatPanel({
 
   const listRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useInputRef<HTMLInputElement>(null);
+
+  // Upload state
+  type UploadStatus = "idle" | "uploading" | "success" | "error";
+  const [uploadStatus, setUploadStatus] = useState<UploadStatus>("idle");
+  const [uploadMessage, setUploadMessage] = useState("");
+
+  const handleUploadClick = () => {
+    if (!selectedEqId) {
+      alert("Please select an equipment first");
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !selectedEqId) return;
+
+    const formData = new FormData();
+    formData.append("files", file);
+    formData.append("description", file.name);
+
+    setUploadStatus("uploading");
+    setUploadMessage(`Uploading ${file.name}...`);
+
+    try {
+      await api.post(`/equipment/${selectedEqId}/documents`, formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setUploadStatus("success");
+      setUploadMessage(`"${file.name}" uploaded!`);
+      setTimeout(() => { setUploadStatus("idle"); setUploadMessage(""); }, 4000);
+    } catch (err: any) {
+      setUploadStatus("error");
+      const detail = err?.response?.data?.detail || err?.message || "Upload failed";
+      setUploadMessage(detail);
+      setTimeout(() => { setUploadStatus("idle"); setUploadMessage(""); }, 5000);
+    }
+
+    // Reset file input so the same file can be re-uploaded if needed
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
 
   // Subscribe to Pipecat chat events
   usePipecatChatEvents(setMessages, setChunksMetadata);
@@ -114,6 +158,9 @@ export default function RealTimeChatPanel({
     console.log("⚠️ WebSocket disconnected");
   });
 
+  const [isActionPending, setIsActionPending] = useState(false);
+  const connectTimestampRef = useRef<number>(0);
+
   const handleConnect = async () => {
     const eqId = selectedEqId || equipmentId;
     if (!eqId) {
@@ -121,118 +168,68 @@ export default function RealTimeChatPanel({
       return;
     }
 
-    // Check if already connected or connecting, disconnect first
-    if (transportState !== TransportStateEnum.DISCONNECTED && transportState !== TransportStateEnum.DISCONNECTING) {
-      console.log("Client already connected/connecting, disconnecting first...");
-      try {
-        await handleDisconnect();
-        // Wait a bit for disconnect to complete
-        await new Promise(resolve => setTimeout(resolve, 1000));
-      } catch (error) {
-        console.error("Error during disconnect before reconnect:", error);
-      }
+    if (isConnected || isConnecting || isActionPending) {
+      console.log("Client is already connected or connecting.");
+      return;
     }
 
+    setIsActionPending(true);
     const endpoint = import.meta.env.VITE_PIPECAT_ENDPOINT || "/stream/connect";
 
     try {
       console.log("Connecting with equipment_id:", eqId);
-      console.log("Endpoint:", endpoint);
-      console.log("Full URL:", `${api.defaults.baseURL}${endpoint}`);
-
       const response = await api.post(endpoint, {
         equipment_id: eqId
       });
 
-      console.log("Connection response:", response.data);
-      console.log("WebSocket URL from response:", response.data?.ws_url);
-      console.log("Attempting to connect client...");
-
       if (!client) {
         throw new Error("Pipecat client not initialized");
       }
-      // Verify we have a ws_url
       if (!response.data?.ws_url) {
         throw new Error("No ws_url in connection response");
       }
 
-      // Wrap connect in try-catch to handle any initialization errors
       try {
         console.log("Calling client.connect() with:", response.data);
-        const connectResult = await client.connect(response.data);
-        console.log("Client.connect() completed, result:", connectResult);
-        console.log("Client.connect() called, waiting for transport state update...");
+        connectTimestampRef.current = Date.now();
+        await client.connect(response.data);
       } catch (connectError: any) {
-        console.error("❌ Error during client.connect():", connectError);
-        console.error("Error details:", {
-          message: connectError?.message,
-          stack: connectError?.stack,
-          name: connectError?.name,
-          toString: connectError?.toString()
-        });
-
-        // Handle specific errors like enumerateDevices
-        if (connectError?.message?.includes("enumerateDevices") ||
-          connectError?.toString().includes("enumerateDevices")) {
-          console.warn("⚠️ Microphone access error (this is expected if not using HTTPS or microphone not available):", connectError);
-          // Try to connect anyway - the client might still work without microphone
-          // The error might be non-fatal
-          console.log("Attempting to continue connection despite microphone error...");
-        } else {
-          // Log the error but don't throw - let the connection attempt continue
-          console.error("Connection error (non-fatal, continuing):", connectError);
+        if (!connectError?.message?.includes("Session ended")) {
+          console.error("Connection error:", connectError);
         }
       }
-
-      // Give the client a moment to establish the connection and update state
-      // The transport state should transition: CONNECTING -> READY
-      // If it doesn't transition within 5 seconds, log a warning
-      setTimeout(() => {
-        const currentState = transportState;
-        console.log("Transport state after 5 seconds:", currentState);
-        if (currentState !== TransportStateEnum.READY &&
-          currentState !== TransportStateEnum.CONNECTED &&
-          currentState !== TransportStateEnum.CONNECTING) {
-          console.warn("⚠️ Transport state did not transition to READY. Current state:", currentState);
-        }
-      }, 5000);
     } catch (error: any) {
       console.error("Failed to connect:", error);
       const errorMessage = error?.response?.data?.detail || error?.message || "Unknown error";
-      console.error("Error details:", {
-        status: error?.response?.status,
-        data: error?.response?.data,
-        message: error?.message
-      });
       alert(`Connection Error: ${errorMessage}`);
+    } finally {
+      setTimeout(() => setIsActionPending(false), 2000);
     }
   };
 
   const handleDisconnect = async () => {
+    // Guard: Prevent disconnect if connection was established less than 3 seconds ago
+    const elapsedSinceConnect = Date.now() - connectTimestampRef.current;
+    if (elapsedSinceConnect < 3000) {
+      console.log(`Prevented accidental disconnect (${elapsedSinceConnect}ms since connect).`);
+      return;
+    }
+
+    if (isActionPending) return;
+    setIsActionPending(true);
+
     try {
       if (transportState === TransportStateEnum.DISCONNECTED || transportState === TransportStateEnum.DISCONNECTING) {
-        console.log("Already disconnected or disconnecting");
         setHasBeenConnected(false);
         return;
       }
       console.log("Disconnecting client...");
-      setHasBeenConnected(false); // Reset connection state
-      await client?.disconnect();
-      console.log("Client disconnected successfully");
-      // Wait a moment for state to update
-      await new Promise(resolve => setTimeout(resolve, 500));
-    } catch (error: any) {
-      if (
-        error?.message?.includes("Session ended") ||
-        error?.toString().includes("Session ended") ||
-        error?.message?.includes("already disconnected")
-      ) {
-        console.log("Session already ended or disconnected");
-        setHasBeenConnected(false);
-        return;
-      }
-      console.error("Failed to disconnect:", error);
       setHasBeenConnected(false);
+      await client?.disconnect();
+    } catch (error: any) {
+      setHasBeenConnected(false);
+    } finally {
+      setTimeout(() => setIsActionPending(false), 1000);
     }
   };
 
@@ -282,6 +279,43 @@ export default function RealTimeChatPanel({
             ))}
           </select>
 
+          {/* Hidden file input */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.txt,.docx,.doc,.csv"
+            className="hidden"
+            onChange={handleFileChange}
+          />
+
+          {/* Upload Button */}
+          <button
+            onClick={handleUploadClick}
+            disabled={!selectedEqId || uploadStatus === "uploading"}
+            title={selectedEqId ? "Upload document to selected equipment" : "Select equipment first"}
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all disabled:opacity-40 disabled:cursor-not-allowed
+              ${
+                uploadStatus === "success"
+                  ? "bg-green-900/30 text-green-400 border-green-800"
+                  : uploadStatus === "error"
+                  ? "bg-red-900/30 text-red-400 border-red-800"
+                  : "bg-slate-700 text-slate-200 border-slate-600 hover:bg-slate-600"
+              }`}
+          >
+            {uploadStatus === "uploading" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : uploadStatus === "success" ? (
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            ) : uploadStatus === "error" ? (
+              <XCircle className="h-3.5 w-3.5" />
+            ) : (
+              <Upload className="h-3.5 w-3.5" />
+            )}
+            <span className="max-w-[120px] truncate">
+              {uploadStatus === "idle" ? "Upload Doc" : uploadMessage}
+            </span>
+          </button>
+
           {/* Mic Toggle - Show when connected or has been connected (to handle state transitions) */}
           {(isConnected || hasBeenConnected) && (
             <PipecatClientMicToggle disabled={!isConnected}>
@@ -304,7 +338,7 @@ export default function RealTimeChatPanel({
           {/* Start/Stop Button */}
           <button
             onClick={isConnected ? handleDisconnect : handleConnect}
-            disabled={isConnecting || !selectedEqId}
+            disabled={isConnecting || isActionPending || !selectedEqId}
             className={`px-3 py-1.5 text-xs font-medium text-white rounded-lg transition-all disabled:opacity-40 ${isConnected ? "bg-red-600 hover:bg-red-700" : "bg-blue-600 hover:bg-blue-700"
               }`}
           >

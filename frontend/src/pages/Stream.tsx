@@ -11,13 +11,13 @@ const Stream = () => {
   const [client] = useState(() => {
     try {
       const transport = new WebSocketTransport();
-      // enableMic: false means mic is disabled by default, user can enable via toggle
-      return new PipecatClient({ transport, enableMic: false });
+      // enableMic: true so microphone is active when session connects
+      return new PipecatClient({ transport, enableMic: true });
     } catch (error) {
       console.error("Error initializing PipecatClient:", error);
       // Return a minimal client even if initialization fails partially
       const transport = new WebSocketTransport();
-      return new PipecatClient({ transport, enableMic: false });
+      return new PipecatClient({ transport, enableMic: true });
     }
   });
 
@@ -47,13 +47,7 @@ const Stream = () => {
     };
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (transportState === TransportStateEnum.CONNECTED) {
-        client?.disconnect();
-      }
-    };
-  }, [client, transportState]);
+
 
   return (
     <PipecatClientProvider client={client}>

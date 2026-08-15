@@ -1,66 +1,35 @@
-import { useRef } from "react";
+import { useCallback, useRef, useEffect } from "react";
 import { ChatMessage } from "@/types/ChatMessage";
 import { ChunkMetadata } from "@/types/Chunk";
-import { ServerMessage } from "@/types/ServerMessage";
 import { getTextFromPayload, getId } from "@/utils/chat";
-import { BotLLMTextData, PipecatMetricsData, RTVIEvent, TranscriptData } from "@pipecat-ai/client-js";
-import { useRTVIClientEvent } from "@pipecat-ai/client-react";
+import { RTVIEvent } from "@pipecat-ai/client-js";
+import { useRTVIClientEvent, usePipecatClient } from "@pipecat-ai/client-react";
 
 export default function usePipecatChatEvents(
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>,
   setChunksMetadata: React.Dispatch<React.SetStateAction<{ [key: string]: ChunkMetadata }>>,
 ) {
+  const client = usePipecatClient();
   const currentStreamingBotMessageIdRef = useRef<string | null>(null);
   const pendingCitationsRef = useRef<ChunkMetadata[]>([]);
 
-  // Bot LLM started
-  useRTVIClientEvent(RTVIEvent.BotLlmStarted, () => {
-    console.log("BotLlmStarted");
-    setMessages((prev) => {
-      const next = [...prev];
-      const lastBotMsgIndex = next
-        .slice()
-        .reverse()
-        .findIndex((m) => m.role === "bot");
-      const actualIndex = lastBotMsgIndex >= 0 ? next.length - 1 - lastBotMsgIndex : -1;
+  // Stable refs for state setters to prevent any stale closure
+  const setMessagesRef = useRef(setMessages);
+  setMessagesRef.current = setMessages;
 
-      if (actualIndex >= 0 && next[actualIndex].streaming) {
-        currentStreamingBotMessageIdRef.current = next[actualIndex].id;
-      } else {
-        currentStreamingBotMessageIdRef.current = null;
-      }
+  const setChunksMetadataRef = useRef(setChunksMetadata);
+  setChunksMetadataRef.current = setChunksMetadata;
 
-      return next;
-    });
-  });
-
-  // Update ServerMessage handler:
-  useRTVIClientEvent(RTVIEvent.ServerMessage, (data: ServerMessage) => {
-    if (data.type === "search_knowledge_base") {
-      const newChunks = data.chunks?.map(c => c.metadata) || [];
-      // Add to global metadata map
-      setChunksMetadata((prev) => ({
-        ...prev,
-        ...data.chunks?.reduce((acc, chunk) => {
-          acc[chunk.metadata.chunk_id] = chunk.metadata;
-          return acc;
-        }, {} as { [key: string]: ChunkMetadata }) || {},
-      }));
-      // Store as pending for the upcoming bot response
-      pendingCitationsRef.current = newChunks;
-    }
-  });
-
-  // User transcript events
-  useRTVIClientEvent(RTVIEvent.UserTranscript, (data: TranscriptData) => {
+  // Stable User Transcript Handler
+  const handleUserTranscript = useCallback((data: any) => {
+    console.log("[RTVI Event] UserTranscript received:", data);
     const content = getTextFromPayload(data).trim();
-    const isFinal = !!data?.final;
-    const userId = data?.user_id;
+    const isFinal = data?.final !== false;
+    const userId = data?.user_id || "user";
     if (!content) return;
 
-    setMessages((prev) => {
+    setMessagesRef.current((prev) => {
       const next = [...prev];
-
       const streamingMsgIndex = next
         .slice()
         .reverse()
@@ -73,38 +42,6 @@ export default function usePipecatChatEvents(
           content,
           streaming: !isFinal,
           timestamp: !isFinal ? next[streamingIndex].timestamp : new Date(),
-          user_id: userId || next[streamingIndex].user_id,
-        };
-        return next;
-      }
-
-      const now = Date.now();
-      const recentMsgIndex = next
-        .slice()
-        .reverse()
-        .findIndex((m) => {
-          if (m.role !== "user" || m.user_id) return false;
-
-          const msgTime = typeof m.timestamp === "string"
-            ? new Date(m.timestamp).getTime()
-            : m.timestamp?.getTime() || 0;
-          const timeDiff = now - msgTime;
-          if (timeDiff > 5000) return false;
-
-          const msgContent = m.content.trim().toLowerCase();
-          const transcriptContent = content.toLowerCase();
-          return msgContent === transcriptContent ||
-            transcriptContent.includes(msgContent) ||
-            msgContent.includes(transcriptContent);
-        });
-      const recentIndex = recentMsgIndex >= 0 ? next.length - 1 - recentMsgIndex : -1;
-
-      if (recentIndex >= 0) {
-        next[recentIndex] = {
-          ...next[recentIndex],
-          content,
-          streaming: !isFinal,
-          timestamp: next[recentIndex].timestamp || new Date(),
           user_id: userId,
         };
         return next;
@@ -120,35 +57,15 @@ export default function usePipecatChatEvents(
       });
       return next;
     });
-  });
+  }, []);
 
-  // Bot LLM started
-  useRTVIClientEvent(RTVIEvent.BotLlmStarted, () => {
-    console.log("BotLlmStarted");
-    setMessages((prev) => {
-      const next = [...prev];
-      const lastBotMsgIndex = next
-        .slice()
-        .reverse()
-        .findIndex((m) => m.role === "bot");
-      const actualIndex = lastBotMsgIndex >= 0 ? next.length - 1 - lastBotMsgIndex : -1;
-
-      if (actualIndex >= 0 && next[actualIndex].streaming) {
-        currentStreamingBotMessageIdRef.current = next[actualIndex].id;
-      } else {
-        currentStreamingBotMessageIdRef.current = null;
-      }
-
-      return next;
-    });
-  });
-
-  // Bot LLM text tokens
-  useRTVIClientEvent(RTVIEvent.BotLlmText, (data: BotLLMTextData) => {
+  // Stable Bot Text Handler
+  const handleBotTextData = useCallback((data: any, source: string) => {
+    console.log(`[RTVI Event] ${source} received:`, data);
     const token = getTextFromPayload(data);
     if (!token) return;
 
-    setMessages((prev) => {
+    setMessagesRef.current((prev) => {
       const next = [...prev];
       const lastBotMsgIndex = next
         .slice()
@@ -161,14 +78,9 @@ export default function usePipecatChatEvents(
           ...next[actualIndex],
           content: next[actualIndex].content + token,
         };
-        if (!currentStreamingBotMessageIdRef.current) {
-          currentStreamingBotMessageIdRef.current = next[actualIndex].id;
-        }
       } else {
         const newMessageId = getId();
         const citations = pendingCitationsRef.current;
-        // Do NOT clear pendingCitationsRef here to avoid Strict Mode side-effect issues.
-        // It will be cleared in BotLlmStopped.
 
         next.push({
           id: newMessageId,
@@ -182,12 +94,12 @@ export default function usePipecatChatEvents(
       }
       return next;
     });
-  });
+  }, []);
 
-  // Bot LLM stopped
-  useRTVIClientEvent(RTVIEvent.BotLlmStopped, () => {
-    console.log("BotLlmEnded");
-    setMessages((prev) => {
+  // Stable Bot LLM Stopped Handler
+  const handleBotLlmStopped = useCallback(() => {
+    console.log("[RTVI Event] BotLlmStopped received");
+    setMessagesRef.current((prev) => {
       const next = [...prev];
       const lastBotMsgIndex = next
         .slice()
@@ -203,59 +115,34 @@ export default function usePipecatChatEvents(
         };
       }
       currentStreamingBotMessageIdRef.current = null;
-      pendingCitationsRef.current = []; // Clear citations after message is done
+      pendingCitationsRef.current = [];
       return next;
     });
-  });
+  }, []);
 
-  // Server messages (RAG results)
-  useRTVIClientEvent(RTVIEvent.ServerMessage, (data: ServerMessage) => {
-    if (data.type === "search_knowledge_base") {
-      setChunksMetadata((prev) => ({
+  // Stable Server Message Handler
+  const handleServerMessage = useCallback((data: any) => {
+    console.log("[RTVI Event] ServerMessage received:", data);
+    const msgData = data?.data || data;
+    if (msgData?.type === "search_knowledge_base") {
+      setChunksMetadataRef.current((prev) => ({
         ...prev,
-        ...data.chunks?.reduce((acc, chunk) => {
+        ...msgData.chunks?.reduce((acc: any, chunk: any) => {
           acc[chunk.metadata.chunk_id] = chunk.metadata;
           return acc;
-        }, {} as { [key: string]: ChunkMetadata }) || {},
+        }, {}) || {},
       }));
+      pendingCitationsRef.current = msgData.chunks?.map((c: any) => c.metadata) || [];
     }
-  });
+  }, []);
 
-  // Metrics
-  useRTVIClientEvent(RTVIEvent.Metrics, (data: PipecatMetricsData) => {
-    const currentMessageId = currentStreamingBotMessageIdRef.current;
+  // Subscribe via useRTVIClientEvent (React context hooks with stable callback refs)
+  // IMPORTANT: Only subscribe to BotLlmText to avoid duplicate text streaming
+  useRTVIClientEvent(RTVIEvent.UserTranscript, handleUserTranscript);
+  useRTVIClientEvent(RTVIEvent.BotLlmText, (d: any) => handleBotTextData(d, "useRTVIClientEvent(BotLlmText)"));
+  useRTVIClientEvent(RTVIEvent.BotLlmStopped, handleBotLlmStopped);
+  useRTVIClientEvent(RTVIEvent.ServerMessage, handleServerMessage);
 
-    if (!currentMessageId) return;
-
-    setMessages((prev) => {
-      const next = [...prev];
-      const messageIndex = next.findIndex((m) => m.id === currentMessageId);
-
-      if (messageIndex >= 0) {
-        const existingMetrics = next[messageIndex].metrics;
-        const mergedMetrics: PipecatMetricsData = {
-          processing: [
-            ...(existingMetrics?.processing || []),
-            ...(data.processing || []),
-          ],
-          ttfb: [
-            ...(existingMetrics?.ttfb || []),
-            ...(data.ttfb || []),
-          ],
-          characters: [
-            ...(existingMetrics?.characters || []),
-            ...(data.characters || []),
-          ],
-        };
-
-        next[messageIndex] = {
-          ...next[messageIndex],
-          metrics: mergedMetrics,
-        };
-      }
-
-      return next;
-    });
-  });
+  // Use only useRTVIClientEvent (React context hooks) - no fallback needed
+  // The useRTVIClientEvent hooks properly handle all event subscription patterns
 }
-
