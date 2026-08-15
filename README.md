@@ -62,10 +62,6 @@ cd backend
 python -m venv rag_voice_env
 .\rag_voice_env\Scripts\activate
 
-# Mac/Linux
-python3 -m venv rag_voice_env
-source rag_voice_env/bin/activate
-```
 
 3. Install dependencies:
 ```bash
