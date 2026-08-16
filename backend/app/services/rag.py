@@ -11,8 +11,31 @@ from app.models.rag import ChunkContent, ChunkMetadata, RetrievalMetadata, Retri
 
 
 
-
 embeddings_service = EmbeddingService()
+
+EQUIPMENT_KEYWORDS = {
+    "equipment", "machine", "maintenance", "schedule", "repair", "troubleshoot",
+    "fault", "alarm", "startup", "shutdown", "temperature", "overheat",
+    "inspection", "safety", "operation", "checklist", "part", "spare", "warn",
+    "error", "reset", "cooling", "motor", "voltage", "pressure", "vibration"
+}
+
+NON_EQUIPMENT_KEYWORDS = {
+    "java", "python", "programming", "weather", "story", "recruitment",
+    "job", "interview", "music", "movie", "travel", "game", "math", "science"
+}
+
+
+def is_equipment_related_query(query: str) -> bool:
+    text = (query or "").lower()
+    if not text.strip():
+        return False
+
+    if any(word in text for word in NON_EQUIPMENT_KEYWORDS):
+        return False
+
+    return any(word in text for word in EQUIPMENT_KEYWORDS) or "equipment" in text or "machine" in text
+
 
 class RAGService:
     def __init__(self, index_name: str = None):
@@ -32,6 +55,20 @@ class RAGService:
 
         try:
             logger.info(f"Starting retrieval for query: '{query[:50]}...' (k={k})")
+
+            if not is_equipment_related_query(query):
+                logger.info(f"Query is not equipment-related, returning empty retrieval: '{query}'")
+                return RetrievalResult(
+                    data=[],
+                    metadata=RetrievalMetadata(
+                        query=query,
+                        k=k,
+                        chunks_retrieved=0,
+                        equipment_id=equipment_id,
+                        tenant_id=tenant_id,
+                        chunks=[],
+                    ),
+                )
 
             if collection is None:
                 raise ConnectionError("MongoDB collection is not initialized. Database connection failed.")
@@ -121,8 +158,12 @@ class RAGService:
 
             try:
                 for res in results:
+                    text = (res.get("text") or "").strip()
+                    if not text:
+                        continue
+
                     chunk_data.append(ChunkContent(
-                        text=res.get("text", ""),
+                        text=text,
                         file_name=res.get("file_name"),
                         score=res.get("score"),
                     ))

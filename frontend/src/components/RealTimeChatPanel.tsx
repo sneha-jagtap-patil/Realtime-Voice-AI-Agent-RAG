@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import {
   usePipecatClient,
   usePipecatClientTransportState,
@@ -20,6 +20,52 @@ import api from "../utils/api";
 interface RealTimeChatPanelProps {
   equipmentId?: string;
   onEquipmentChange?: (id: string) => void;
+}
+
+function BotAudioPlayer() {
+  useRTVIClientEvent(RTVIEvent.TrackStarted, (track, participant) => {
+    console.log("[Pipecat TrackStarted]", {
+      trackKind: track.kind,
+      trackId: track.id,
+      participant: participant ? { local: participant.local, name: participant.name } : null,
+      trackReadyState: track.readyState,
+      isRemoteBot: participant ? !participant.local && participant.name === "Bot" : false,
+    });
+  });
+
+  useRTVIClientEvent(RTVIEvent.TrackStopped, (track, participant) => {
+    console.log("[Pipecat TrackStopped]", {
+      trackKind: track.kind,
+      trackId: track.id,
+      participant: participant ? { local: participant.local, name: participant.name } : null,
+    });
+  });
+
+  useRTVIClientEvent(RTVIEvent.BotStartedSpeaking, () => {
+    console.log("[Pipecat Event] Bot started speaking");
+  });
+
+  useRTVIClientEvent(RTVIEvent.BotStoppedSpeaking, () => {
+    console.log("[Pipecat Event] Bot stopped speaking");
+  });
+
+  useRTVIClientEvent(RTVIEvent.BotOutput, (output) => {
+    console.log("[Pipecat BotOutput]", output);
+  });
+
+  const client = usePipecatClient();
+  useEffect(() => {
+    if (!client) return;
+    const debugTracks = () => {
+      const tracks = client.tracks();
+      console.log("[Pipecat Debug Tracks]", tracks);
+    };
+    debugTracks();
+    const id = window.setInterval(debugTracks, 5000);
+    return () => window.clearInterval(id);
+  }, [client]);
+
+  return <PipecatClientAudio />;
 }
 
 export default function RealTimeChatPanel({
@@ -192,7 +238,20 @@ export default function RealTimeChatPanel({
       try {
         console.log("Calling client.connect() with:", response.data);
         connectTimestampRef.current = Date.now();
+
+        // Resume browser audio immediately after a user-driven click so audio isn't blocked by autoplay policies.
+        const unlockBotAudio = () => {
+          const audio = document.querySelector("audio[autoplay]") as HTMLAudioElement | null;
+          if (audio) {
+            audio.muted = false;
+            audio.volume = 1;
+            audio.play().catch(() => undefined);
+          }
+        };
+
+        unlockBotAudio();
         await client.connect(response.data);
+        setTimeout(unlockBotAudio, 250);
       } catch (connectError: any) {
         if (!connectError?.message?.includes("Session ended")) {
           console.error("Connection error:", connectError);
@@ -294,10 +353,9 @@ export default function RealTimeChatPanel({
             disabled={!selectedEqId || uploadStatus === "uploading"}
             title={selectedEqId ? "Upload document to selected equipment" : "Select equipment first"}
             className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all disabled:opacity-40 disabled:cursor-not-allowed
-              ${
-                uploadStatus === "success"
-                  ? "bg-green-900/30 text-green-400 border-green-800"
-                  : uploadStatus === "error"
+              ${uploadStatus === "success"
+                ? "bg-green-900/30 text-green-400 border-green-800"
+                : uploadStatus === "error"
                   ? "bg-red-900/30 text-red-400 border-red-800"
                   : "bg-slate-700 text-slate-200 border-slate-600 hover:bg-slate-600"
               }`}
@@ -377,10 +435,7 @@ export default function RealTimeChatPanel({
         </div>
       </div>
 
-      {/* Hidden audio element */}
-      <div className="hidden">
-        <PipecatClientAudio />
-      </div>
+      <BotAudioPlayer />
 
       {/* Chat Messages */}
       <div

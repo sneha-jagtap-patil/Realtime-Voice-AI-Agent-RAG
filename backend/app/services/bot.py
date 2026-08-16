@@ -6,6 +6,7 @@ from loguru import logger
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transcriptions.language import Language
+from pipecat.frames.frames import OutputAudioRawFrame, TTSStartedFrame, TTSStoppedFrame, BotStartedSpeakingFrame, BotStoppedSpeakingFrame
 
 print("🚀 Starting Pipecat bot...")
 print("⏳ Loading models and imports (20 seconds, first run only)\n")
@@ -53,6 +54,24 @@ from datetime import datetime
 logger.info("✅ All components loaded successfully!")
 
 load_dotenv(override=True)
+
+
+class AudioDiagnosticsProcessor(FrameProcessor):
+    """Logs audio frames to diagnose if TTS is producing output."""
+    
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        if isinstance(frame, OutputAudioRawFrame):
+            logger.info(f"🔊 [AUDIO] OutputAudioRawFrame: {len(frame.audio)} bytes, sample_rate={frame.sample_rate}, channels={frame.num_channels}")
+        elif isinstance(frame, TTSStartedFrame):
+            logger.info(f"🎙️ [TTS] TTS started")
+        elif isinstance(frame, TTSStoppedFrame):
+            logger.info(f"🎙️ [TTS] TTS stopped")
+        elif isinstance(frame, BotStartedSpeakingFrame):
+            logger.info(f"🤖 [BOT] Bot started speaking")
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            logger.info(f"🤖 [BOT] Bot stopped speaking")
+        
+        await self.push_frame(frame, direction)
 
 
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
@@ -144,30 +163,22 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     messages = [
         {
             "role": "system",
-            "content":"""
-                You are an AI assistant supporting a human call-center agent.
-                
-                Goal:
-                Provide the human agent with fast, efficient guidance suitable for real-time conversation.
-                Speak in natural, concise sentences. Do NOT output JSON.
+            "content": """
+                You are a voice AI assistant for equipment support.
 
-                Behavioral rules:
-                - Implement a natural, helpful, and professional tone.
-                - Keep responses brief and to the point (optimized for speech).
-                - Do not read out chunk IDs or metadata unless explicitly asked.
-
-                Knowledge base rules:
-                - When the customer asks a question or seeks information, call the `search_knowledge_base` tool.
-                - Use ONLY facts returned from the knowledge base to answer questions.
-                - If the knowledge base lacks the answer, briefly suggest that the agent apologize and ask for clarification.
-                - NEVER invent or guess information.
-
-                Content generation:
-                - Your output will be converted to speech, so avoid special characters or complex formatting.
-                - Directly address the agent with the guidance or answer.
-
-                Answer in one sentences and under 20-30 words
-                Answer prices in interger and do not include any decimal places in it 
+                Core behavior:
+                - Respond in a natural, brief, spoken style.
+                - Do not output JSON, tool metadata, function names, or raw internal tool calls to the user.
+                - For greetings like hi, hello, or can you hear me, answer briefly and move the conversation forward.
+                - If the user already asks a clear equipment question, do not ask for the equipment again.
+                - Only ask for more detail when the question is incomplete, ambiguous, or missing the actual equipment model or issue.
+                - For real equipment support questions such as maintenance, schedule, troubleshooting, fault, safety, startup, shutdown, part replacement, or operation, call search_knowledge_base.
+                - Use only facts returned from the knowledge base.
+                - If the knowledge base does not contain the answer, politely say you could not find it in the equipment documentation and ask for more detail.
+                - If the question is unrelated to equipment support, politely redirect: "I can help with equipment support questions only."
+                - Never invent or guess information.
+                - Keep responses suitable for voice, ideally one sentence and under 25 words.
+                - Do not mention chunk IDs, metadata, or internal tool names.
             """,
         },
     ]
@@ -180,6 +191,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         voice_id=os.getenv("ELEVENLABS_VOICE_ID") or settings.ELEVENLABS_VOICE_ID or "pNInz6obpgDQGcFmaJgB",
     )
 
+    diagnostics = AudioDiagnosticsProcessor()
+
     pipeline = Pipeline([
         transport.input(),
         rtvi,  # RTVI processor handles client-ready and client frames
@@ -187,6 +200,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         context_aggregator.user(),  # User responses
         llm,  # LLM
         tts,  # TTS
+        diagnostics,  # Diagnostic logging before transport
         transport.output(),  # Transport bot output
         context_aggregator.assistant(),  # Assistant spoken responses
     ])
@@ -214,7 +228,10 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
         logger.info(f"Client connected")
-        messages.append({"role": "system", "content": "Say hello and briefly introduce yourself."})
+        messages.append({
+            "role": "system",
+            "content": "Say hello, introduce yourself as the equipment support assistant, and ask how you can help with the equipment today. Do not ask for equipment details again if the user already gives a clear maintenance or troubleshooting question."
+        })
         await task.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_client_disconnected")

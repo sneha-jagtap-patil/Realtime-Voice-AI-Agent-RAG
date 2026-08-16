@@ -13,6 +13,30 @@ export default function usePipecatChatEvents(
   const currentStreamingBotMessageIdRef = useRef<string | null>(null);
   const pendingCitationsRef = useRef<ChunkMetadata[]>([]);
 
+  const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim().toLowerCase();
+
+  const isGreetingOrSocialText = (text: string) => {
+    const normalized = normalizeText(text);
+    if (!normalized) return true;
+
+    return [
+      /^hi\b/, /^hello\b/, /^hey\b/, /^good morning\b/, /^good afternoon\b/, /^good evening\b/,
+      /can you hear me/i,
+      /do you hear me/i,
+      /hear me/i,
+      /thank you/i,
+    ].some((pattern) => pattern.test(normalized));
+  };
+
+  const isInternalToolText = (text: string) => {
+    const normalized = normalizeText(text);
+    if (!normalized) return false;
+
+    const hasToolMarker = normalized.includes("function=") || normalized.includes("search_knowledge_base");
+    const hasJsonLikeShape = normalized.includes("{") && normalized.includes("query");
+    return hasToolMarker || hasJsonLikeShape;
+  };
+
   // Stable refs for state setters to prevent any stale closure
   const setMessagesRef = useRef(setMessages);
   setMessagesRef.current = setMessages;
@@ -26,7 +50,7 @@ export default function usePipecatChatEvents(
     const content = getTextFromPayload(data).trim();
     const isFinal = data?.final !== false;
     const userId = data?.user_id || "user";
-    if (!content) return;
+    if (!content || isGreetingOrSocialText(content) || isInternalToolText(content)) return;
 
     setMessagesRef.current((prev) => {
       const next = [...prev];
@@ -63,7 +87,7 @@ export default function usePipecatChatEvents(
   const handleBotTextData = useCallback((data: any, source: string) => {
     console.log(`[RTVI Event] ${source} received:`, data);
     const token = getTextFromPayload(data);
-    if (!token) return;
+    if (!token || isGreetingOrSocialText(token) || isInternalToolText(token)) return;
 
     setMessagesRef.current((prev) => {
       const next = [...prev];
